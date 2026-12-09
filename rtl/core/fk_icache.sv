@@ -28,9 +28,11 @@ module fk_icache #(
   localparam int IW = $clog2(SETS);
   localparam int TW = 32 - 5 - IW;
 
+  // Tag and data arrays: one write port, asynchronous read, flat 1-D arrays so that FPGA
+  // synthesis maps them to distributed (LUT) RAM instead of flip-flops.
   logic [SETS-1:0] valid_q;
-  logic [TW-1:0]   tag_q  [SETS];
-  logic [31:0]     data_q [SETS][8];
+  (* ram_style = "distributed" *) logic [TW-1:0] tag_q  [SETS];
+  (* ram_style = "distributed" *) logic [31:0]   data_q [SETS*8];
 
   logic [IW-1:0] idx;
   logic [TW-1:0] tag;
@@ -38,7 +40,7 @@ module fk_icache #(
   assign tag = addr[31:5+IW];
 
   assign hit   = valid_q[idx] && (tag_q[idx] == tag);
-  assign rdata = data_q[idx][addr[4:2]];
+  assign rdata = data_q[{idx, addr[4:2]}];
 
   typedef enum logic [1:0] { S_IDLE, S_AR, S_R } state_t;
   state_t state_q;
@@ -109,7 +111,7 @@ module fk_icache #(
 
   always_ff @(posedge clk) begin
     if (state_q == S_R && m_rvalid) begin
-      data_q[fidx][beat_q] <= m_rdata;
+      data_q[{fidx, beat_q}] <= m_rdata;
       if (beat_q == 3'd0) tag_q[fidx] <= line_q[31:5+IW];
     end
   end
