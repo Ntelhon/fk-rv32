@@ -51,9 +51,11 @@ module fk_dcache import fk_pkg::*; #(
   localparam int IW = $clog2(SETS);
   localparam int TW = 32 - 5 - IW;
 
+  // Tag and data arrays: one write port, asynchronous read, flat 1-D arrays so that FPGA
+  // synthesis maps them to distributed (LUT) RAM instead of flip-flops.
   logic [SETS-1:0] valid_q;
-  logic [TW-1:0]   tag_q  [SETS];
-  logic [31:0]     data_q [SETS][8];
+  (* ram_style = "distributed" *) logic [TW-1:0] tag_q  [SETS];
+  (* ram_style = "distributed" *) logic [31:0]   data_q [SETS*8];
 
   logic [IW-1:0] idx;
   logic [TW-1:0] tag;
@@ -64,7 +66,7 @@ module fk_dcache import fk_pkg::*; #(
   assign tag       = req_addr[31:5+IW];
   assign word      = req_addr[4:2];
   assign hit       = valid_q[idx] && (tag_q[idx] == tag);
-  assign line_word = data_q[idx][word];
+  assign line_word = data_q[{idx, word}];
 
   function automatic logic [31:0] amo_alu(input amo_op_t op, input logic [31:0] a, input logic [31:0] b);
     case (op)
@@ -208,17 +210,27 @@ module fk_dcache import fk_pkg::*; #(
     end
   end
 
-  // Data/tag arrays
-  always_ff @(posedge clk) begin
-    if (state_q == S_RF_R && m_rvalid) begin
-      data_q[ridx][beat_q] <= m_rdata;
-      if (beat_q == 3'd0) tag_q[ridx] <= addr_q[31:5+IW];
-    end
-    // write-through update on store/AMO completion (cache hit only)
-    if (state_q == S_W && m_bvalid && !m_bresp[1] && !req_uncached && hit) begin
+  // Data/tag arrays. Refill (S_RF_R) and write-through update (S_W) are in different states,
+  // so they share one write port; the store update merges the byte lanes into the current word
+  // (line_word reads the same {idx, word} location that is written).
+  logic          dw_refill, dw_store, dwe;
+  logic [IW+2:0] dwaddr;
+  logic [31:0]   dwdata;
+  assign dw_refill = (state_q == S_RF_R) && m_rvalid;
+  // write-through update on store/AMO completion (cache hit only)
+  assign dw_store  = (state_q == S_W) && m_bvalid && !m_bresp[1] && !req_uncached && hit;
+  assign dwe       = dw_refill || dw_store;
+  assign dwaddr    = dw_refill ? {ridx, beat_q} : {idx, word};
+  always_comb begin
+    dwdata = m_rdata;
+    if (!dw_refill)
       for (int b = 0; b < 4; b++)
-        if (wstrb_q[b]) data_q[idx][word][8*b +: 8] <= wdata_q[8*b +: 8];
-    end
+        dwdata[8*b +: 8] = wstrb_q[b] ? wdata_q[8*b +: 8] : line_word[8*b +: 8];
+  end
+
+  always_ff @(posedge clk) begin
+    if (dwe) data_q[dwaddr] <= dwdata;
+    if (dw_refill && beat_q == 3'd0) tag_q[ridx] <= addr_q[31:5+IW];
   end
 
 endmodule
